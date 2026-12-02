@@ -9,7 +9,7 @@ from maeyr.client import (
     MaeyrServerError,
     MaeyrStreamError,
 )
-from maeyr.client.config import RetryConfig
+from maeyr.client.config import ClientConfig, RetryConfig
 from maeyr.models.agent import AgentCreationRequest, AgentDeletionStatus
 
 
@@ -139,6 +139,49 @@ async def test_schedule_create_rejects_conflicting_identifiers_before_transport(
             schedule_id="SC-ARGUMENT",
         )
     await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_schedule_run_now_reuses_key_on_transport_retry_and_rotates_for_new_run():
+    keys = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/scheduler/schedule/SC-REPORT/run-now"
+        keys.append(request.headers["Idempotency-Key"])
+        if len(keys) == 1:
+            return httpx.Response(503, json={"detail": "temporary failure"})
+        return httpx.Response(200, json={"success": True, "execution_id": "EX-1"})
+
+    client = MaeyrClient("token", retry=RetryConfig(max_retries=1, backoff_factor=0))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client._transport._async_client = http
+        await client.scheduler.run_now("SC-REPORT")
+        await client.scheduler.run_now("SC-REPORT")
+
+    assert keys[0] == keys[1]
+    assert keys[1] != keys[2]
+    assert all(16 <= len(key) <= 128 for key in keys)
+
+
+@pytest.mark.asyncio
+async def test_schedule_run_now_respects_client_and_caller_keys():
+    keys = []
+    client = MaeyrClient("token", config=ClientConfig(idempotency_key="configured-test-intent"))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        keys.append(request.headers["Idempotency-Key"])
+        return httpx.Response(200, json={"success": True, "execution_id": "EX-1"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        client._transport._async_client = http
+        await client.scheduler.run_now("SC-REPORT")
+        for _ in range(2):
+            await client.scheduler.run_now("SC-REPORT", idempotency_key="explicit-test-intent")
+        for invalid in ("", "too-short", "embedded whitespace", "x" * 129):
+            with pytest.raises(ValueError, match="visible ASCII"):
+                await client.scheduler.run_now("SC-REPORT", idempotency_key=invalid)
+    assert keys == ["configured-test-intent", "explicit-test-intent", "explicit-test-intent"]
 
 
 @pytest.mark.asyncio

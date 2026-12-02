@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import uuid
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
@@ -59,7 +60,20 @@ class SchedulerClient:
     async def resume(self, schedule_id: str) -> Dict[str, Any]:
         return await self._client._arequest("POST", "/scheduler", f"/schedule/{schedule_id}/resume")
 
-    async def run_now(self, schedule_id: str) -> Dict[str, Any]:
+    async def run_now(
+        self, schedule_id: str, *, idempotency_key: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Start a manual run. Reuse the same key when retrying an uncertain result."""
+        key = (
+            idempotency_key if idempotency_key is not None else self._client.config.idempotency_key
+        )
+        if key is None:
+            key = uuid.uuid4().hex
+        if not re.fullmatch(r"[!-~]{16,128}", key):
+            raise ValueError("idempotency_key must be 16–128 visible ASCII characters")
         return await self._client._arequest(
-            "POST", "/scheduler", f"/schedule/{schedule_id}/run-now"
+            "POST",
+            "/scheduler",
+            f"/schedule/{schedule_id}/run-now",
+            headers={"Idempotency-Key": key},
         )

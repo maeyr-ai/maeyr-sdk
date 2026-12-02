@@ -295,7 +295,8 @@ MaeyrClient
 └── marketplace.listings | workforce | publishers
 ```
 
-Use `MaeyrClient.webhook(trigger_id, webhook_token=...)` for public webhook routes (no JWT).
+Use `MaeyrClient.webhook(trigger_id, webhook_token=...)` for bearer authentication or
+`MaeyrClient.webhook(trigger_id, webhook_secret=...)` to sign webhook requests with HMAC-SHA256.
 Use `client.request(method, prefix, path)` for any route not yet wrapped.
 
 #### `client.auth`
@@ -468,7 +469,7 @@ result = await client.pulse.execute(
 | `delete(schedule_id)` | `DELETE /scheduler/schedule/{id}` | Delete schedule |
 | `pause(schedule_id)` | `POST /scheduler/schedule/{id}/pause` | Pause schedule |
 | `resume(schedule_id)` | `POST /scheduler/schedule/{id}/resume` | Resume schedule |
-| `run_now(schedule_id)` | `POST /scheduler/schedule/{id}/run-now` | Trigger immediate run |
+| `run_now(schedule_id, *, idempotency_key=None)` | `POST /scheduler/schedule/{id}/run-now` | Trigger an immediate run. Supply the same key to retry an uncertain outcome. |
 
 #### Webhooks (no JWT)
 

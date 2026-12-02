@@ -386,6 +386,7 @@ class MaeyrClient:
         *,
         base_url: str = DEFAULT_BASE_URL,
         webhook_token: Optional[str] = None,
+        webhook_secret: Optional[str] = None,
         timeout: float = 60.0,
     ) -> WebhookClient:
         """Create a client for public webhook trigger endpoints (no platform JWT)."""
@@ -393,6 +394,7 @@ class MaeyrClient:
             trigger_id,
             base_url=base_url,
             webhook_token=webhook_token,
+            webhook_secret=webhook_secret,
             timeout=timeout,
         )
 
