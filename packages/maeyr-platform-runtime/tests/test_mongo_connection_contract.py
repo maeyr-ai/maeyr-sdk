@@ -1,8 +1,32 @@
 from __future__ import annotations
 
+import logging
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
-from maeyr_platform.mongo import mongo_connection_uri, redact_mongo_uri
+from maeyr_platform.mongo import mongo_connection_uri, redact_mongo_uri, resilient_mongo_database
+
+
+@pytest.mark.asyncio
+async def test_retry_acquisition_and_preserve_operation_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = MagicMock()
+    client.initialize = AsyncMock(side_effect=[ConnectionError("handshake"), None])
+    client.reset = AsyncMock()
+    delay = AsyncMock()
+    monkeypatch.setattr("maeyr_platform.mongo.asyncio.sleep", delay)
+    failure = ConnectionError("write interrupted")
+    with pytest.raises(ConnectionError) as observed:
+        async with resilient_mongo_database(
+            "tenant", mongo_client=client, recoverable_errors=(ConnectionError,),
+            logger=logging.getLogger(__name__),
+        ) as database:
+            assert database is client.get_database.return_value
+            raise failure
+    assert observed.value is failure
+    assert client.initialize.await_count == client.reset.await_count == 2
+    client.get_database.assert_called_once_with("tenant")
+    delay.assert_awaited_once_with(0.1)
 
 
 def test_complete_uri_is_authoritative_and_preserves_atlas_options() -> None:

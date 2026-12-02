@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import httpx
 
 from maeyr._constants import DEFAULT_BASE_URL, ENV_MCP_TOKEN
 from maeyr.client.base import __version__
 from maeyr.mcp_bridge.gateway import resolve_gateway_url, resolve_mcp_token
+
+if TYPE_CHECKING:
+    from mcp.types import CallToolResult
 
 
 def _parse_tool_result(result: Any) -> Any:
@@ -109,6 +112,18 @@ class McpClient:
         name: str,
         arguments: Optional[Dict[str, Any]] = None,
     ) -> Any:
+        result = await self.call_tool_result(name, arguments)
+        if result.isError:
+            payload = _parse_tool_result(result)
+            raise RuntimeError(payload if isinstance(payload, str) else json.dumps(payload))
+        return _parse_tool_result(result)
+
+    async def call_tool_result(
+        self,
+        name: str,
+        arguments: Optional[Dict[str, Any]] = None,
+    ) -> CallToolResult:
+        """Return the MCP envelope, including isError and policy notices in result.meta."""
         from mcp.client.session import ClientSession
         from mcp.client.streamable_http import streamable_http_client
 
@@ -125,13 +140,7 @@ class McpClient:
             ):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
-                    result = await session.call_tool(name, arguments or {})
-                    if getattr(result, "isError", False):
-                        payload = _parse_tool_result(result)
-                        raise RuntimeError(
-                            payload if isinstance(payload, str) else json.dumps(payload)
-                        )
-                    return _parse_tool_result(result)
+                    return await session.call_tool(name, arguments or {})
 
     async def aclose(self) -> None:
         return None

@@ -32,6 +32,46 @@ from maeyr_platform.mongo_storage import (
 )
 
 
+async def test_owned_channel_routing_control_writes_do_not_require_an_account_grant(monkeypatch):
+    delegate = SimpleNamespace(name="maeyr_channel_routing")
+    database = GuardedMongoDatabase(SimpleNamespace(), delegate)
+    guard = AsyncMock(side_effect=AssertionError("control writes cannot use a tenant reservation"))
+    monkeypatch.setattr(StorageWriteGuard, "execute", guard)
+    operation = AsyncMock(return_value="written")
+    assert await database._write(operation, ("row",), {}, 4096) == "written"
+    operation.assert_awaited_once_with("row")
+    guard.assert_not_awaited()
+
+
+@pytest.mark.parametrize("name", ["maeyr_channel_routing_other", "custom-channel-control"])
+async def test_channel_control_namespace_does_not_allow_other_database_names(name):
+    from pymongo import WriteConcern
+
+    delegate = SimpleNamespace(name=name, write_concern=WriteConcern(w=1))
+    database = GuardedMongoDatabase(SimpleNamespace(), delegate)
+    operation = AsyncMock()
+    with pytest.raises(MongoStorageCapacityError) as failure:
+        await database._write(operation, (), {}, 4096)
+    assert failure.value.detail["code"] == "mongodb_storage_operation_unsupported"
+    operation.assert_not_awaited()
+
+
+async def test_channel_control_namespace_does_not_bypass_tenant_storage_admission(monkeypatch):
+    from pymongo import WriteConcern
+
+    delegate = SimpleNamespace(name="AC-Tenant", write_concern=WriteConcern(w=1))
+    accounts = SimpleNamespace(with_options=lambda **kwargs: None)
+    database = GuardedMongoDatabase({"user-management": {"accounts": accounts}}, delegate)
+    guard = AsyncMock(side_effect=MongoStorageCapacityError("mongodb_storage_limit_exceeded"))
+    monkeypatch.setattr(StorageWriteGuard, "execute", guard)
+    operation = AsyncMock()
+    with pytest.raises(MongoStorageCapacityError) as failure:
+        await database._write(operation, (), {}, 4096)
+    assert failure.value.detail["code"] == "mongodb_storage_limit_exceeded"
+    guard.assert_awaited_once()
+    operation.assert_not_awaited()
+
+
 def observation(now: datetime, *, data: int = 0, indexes: int = 0) -> dict[str, Any]:
     return {
         "data_size_bytes": data,

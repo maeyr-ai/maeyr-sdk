@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from typing import Any, Dict, List, Optional, Set, Union
 
+from maeyr.devtools._agent_inputs import InputContractError, check_agent_input_contract
 from maeyr.models.agent import AgentGenerationResponse
 
 
@@ -211,6 +212,10 @@ def validate_agent_manifest(
     else:
         agent = manifest
     code = _validate_main_py(agent)
+    try:
+        check_agent_input_contract(agent.model_dump(mode="json"))
+    except InputContractError as exc:
+        raise AgentValidationError(str(exc)) from exc
     _validate_unique_names(agent)
     _validate_endpoints_populated(agent)
     _validate_endpoint_references(agent)

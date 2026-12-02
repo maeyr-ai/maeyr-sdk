@@ -35,6 +35,7 @@ CONTROL_DATABASES = frozenset(
         "pulse",
         "marketplace",
         "maeyr_trace_control",
+        "maeyr_channel_routing",
     }
 )
 MAX_WRITE_BATCH = 1000

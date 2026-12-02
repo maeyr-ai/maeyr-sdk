@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+from typing import Literal
 from urllib.parse import urlsplit
 
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 
@@ -82,7 +84,9 @@ class ChannelSettings(BaseSettings):
     WIDGET_INCLUDE_FILE_EVENTS: bool = os.environ.get(
         "VOLT_WIDGET_INCLUDE_FILE_EVENTS", "false"
     ).lower() in ("1", "true", "yes")
-    ROUTING_DATABASE: str = os.environ.get("VOLT_CHANNEL_ROUTING_DB", "maeyr_channel_routing")
+    ROUTING_DATABASE: Literal["maeyr_channel_routing"] = Field(
+        default="maeyr_channel_routing", validation_alias="VOLT_CHANNEL_ROUTING_DB"
+    )
     META_GRAPH_VERSION: str = os.environ.get("VOLT_META_GRAPH_VERSION", "v21.0")
     TELEGRAM_API_BASE: str = os.environ.get(
         "VOLT_TELEGRAM_API_BASE", "https://api.telegram.org"

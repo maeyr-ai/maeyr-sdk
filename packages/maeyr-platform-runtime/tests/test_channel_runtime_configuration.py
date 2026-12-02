@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from maeyr_platform.directory import channel_config
 from maeyr_platform.directory.runtime_config import RuntimeSettings
@@ -75,3 +76,17 @@ def test_dead_runtime_pod_contract_is_not_exposed_by_shared_settings() -> None:
         assert not hasattr(settings, name)
 
     assert settings.SLACK_API_BASE_URL == "https://slack.com/api"
+
+
+@pytest.mark.parametrize("database", ["AC-Tenant", "custom-control", "maeyr_channel_routing_other"])
+def test_channel_routing_database_cannot_select_tenant_or_arbitrary_control_storage(
+    monkeypatch: pytest.MonkeyPatch, database: str,
+) -> None:
+    monkeypatch.setenv("VOLT_CHANNEL_ROUTING_DB", database)
+    with pytest.raises(ValidationError):
+        channel_config.ChannelSettings()
+
+
+def test_channel_routing_database_uses_existing_owned_control_namespace(monkeypatch) -> None:
+    monkeypatch.setenv("VOLT_CHANNEL_ROUTING_DB", "maeyr_channel_routing")
+    assert channel_config.ChannelSettings().ROUTING_DATABASE == "maeyr_channel_routing"

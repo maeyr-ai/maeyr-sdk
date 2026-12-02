@@ -211,7 +211,7 @@ end
 local requested_generation = tonumber(ARGV[13])
 if previous then
   if previous.creation_operation_id ~= ARGV[11] then return {-2} end
-  if requested_generation < previous.publication_generation or
+  if (requested_generation < previous.publication_generation and ARGV[15] ~= 'dispatch') or
      (requested_generation == previous.publication_generation and previous.build_id ~= ARGV[12]) then
     return {-3}
   end
@@ -228,9 +228,30 @@ local function eligible(id)
      w.worker.cpu_millis < tonumber(ARGV[8]) or w.worker.memory_bytes < tonumber(ARGV[9]) then
     return nil
   end
-  return w.worker
+  return w.worker, w.active_runs
+end
+local function result(assignment)
+  local encoded = cjson.encode(assignment)
+  local candidates = {}
+  if ARGV[15] == 'dispatch' then
+    local function add(id)
+      local worker, used = eligible(id)
+      if worker and used < worker.slots then
+        table.insert(candidates, {worker.worker_id, worker.worker_name, worker.task_queue, worker.slots})
+      end
+    end
+    add(assignment.worker_id)
+    local live = redis.call('ZRANGEBYSCORE', KEYS[4], now+1, '+inf', 'LIMIT', 0, ARGV[14])
+    for _, id in ipairs(live) do
+      if id ~= assignment.worker_id then add(id) end
+    end
+  end
+  return {1, encoded, candidates}
 end
 if previous then
+  -- Accepted invocations retain their pinned publication. Enumerate compatible
+  -- workers without writing the older revision back to the agent assignment.
+  if requested_generation < previous.publication_generation then return result(previous) end
   local current = eligible(previous.worker_id)
   if current then
     if requested_generation > previous.publication_generation then
@@ -241,7 +262,7 @@ if previous then
       previous.assigned_at = ARGV[10]
       redis.call('HSET', KEYS[7], ARGV[3], cjson.encode(previous))
     end
-    return {1, cjson.encode(previous)}
+    return result(previous)
   end
 end
 local live = redis.call('ZRANGEBYSCORE', KEYS[4], now+1, '+inf', 'LIMIT', 0, ARGV[14])
@@ -269,7 +290,7 @@ local assignment = {worker_id=selected.worker_id, worker_name=selected.worker_na
  build_id=ARGV[12], publication_generation=requested_generation}
 local value = cjson.encode(assignment)
 redis.call('HSET', KEYS[7], ARGV[3], value)
-return {1, value}
+return result(assignment)
 """
 
 _RESERVE = """
@@ -747,6 +768,52 @@ return {workers, slots, active, redis.call('HLEN', KEYS[9]), redis.call('ZCARD',
         memory_bytes: int = 268435456,
         artifact_store_id: str,
     ) -> dict[str, Any]:
+        primary, _ = await self._select_workers(
+            scope, publication, cpu_millis, memory_bytes, artifact_store_id, dispatch=False
+        )
+        return primary
+
+    async def dispatch_candidates(
+        self,
+        scope: dict[str, Any],
+        publication: dict[str, Any],
+        *,
+        cpu_millis: int = 1000,
+        memory_bytes: int = 268435456,
+        artifact_store_id: str,
+    ) -> list[tuple[dict[str, Any], int]]:
+        primary, candidates = await self._select_workers(
+            scope, publication, cpu_millis, memory_bytes, artifact_store_id, dispatch=True
+        )
+
+        def text(value: bytes | str) -> str:
+            return value.decode() if isinstance(value, bytes) else value
+
+        routes = []
+        for worker_id, name, queue, slots in candidates:
+            routes.append(
+                (
+                    {
+                        **primary,
+                        "worker_id": text(worker_id),
+                        "worker_name": text(name),
+                        "task_queue": text(queue),
+                    },
+                    slots,
+                )
+            )
+        return routes
+
+    async def _select_workers(
+        self,
+        scope: dict[str, Any],
+        publication: dict[str, Any],
+        cpu_millis: int,
+        memory_bytes: int,
+        artifact_store_id: str,
+        *,
+        dispatch: bool,
+    ) -> tuple[dict[str, Any], list[Any]]:
         selected = self._scope(scope)
         checked = _Publication.model_validate(
             {k: publication[k] for k in _Publication.model_fields}
@@ -777,6 +844,7 @@ return {workers, slots, active, redis.call('HLEN', KEYS[9]), redis.call('ZCARD',
             checked.build_id,
             checked.publication_generation,
             self.max_workers,
+            "dispatch" if dispatch else "assignment",
         )
         if result[0] <= 0:
             if result[0] == 0:
@@ -786,7 +854,7 @@ return {workers, slots, active, redis.call('HLEN', KEYS[9]), redis.call('ZCARD',
             raise ServiceError(
                 "assignment_fence_conflict", "Agent publication or creation ownership changed", 409
             )
-        return self._assignment(result[1], selected)
+        return self._assignment(result[1], selected), result[2]
 
     async def assignment(self, scope: dict[str, Any]) -> dict[str, Any] | None:
         selected = self._scope(scope)

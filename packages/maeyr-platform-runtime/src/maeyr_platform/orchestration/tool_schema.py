@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from .input_schema import input_parameters_schema as _input_parameters_schema
 from .protocols import ToolSpec
 
 # OpenAI accepts at most 128 function tools per request. Cap to stay within
@@ -20,19 +21,6 @@ MAX_OPENAI_TOOLS = 128
 
 # Tool names: alphanumeric + underscore only (parity with MCP gateway / clients).
 _TOOL_SEGMENT_RE = re.compile(r"[^A-Za-z0-9_]")
-
-_JSON_TYPE_MAP: Dict[str, Dict[str, Any]] = {
-    "string": {"type": "string"},
-    "integer": {"type": "integer"},
-    "float": {"type": "number"},
-    "number": {"type": "number"},
-    "boolean": {"type": "boolean"},
-    "dict": {"type": "object"},
-    "object": {"type": "object"},
-    "list": {"type": "array"},
-    "array": {"type": "array"},
-}
-
 
 def sanitize_tool_segment(value: str) -> str:
     cleaned = _TOOL_SEGMENT_RE.sub("_", (value or "").strip())
@@ -60,72 +48,6 @@ def make_tool_name(
 
 def _endpoint_path(agent_alias: str, module: str, endpoint_name: str) -> str:
     return f"{agent_alias}.{module}.{endpoint_name}"
-
-
-def _input_parameters_schema(
-    agent_inputs: List[Dict[str, Any]],
-    endpoint_inputs: List[Dict[str, Any]],
-    mapping_hints: Optional[Dict[str, str]] = None,
-) -> Dict[str, Any]:
-    """Build a JSON Schema ``parameters`` object for one endpoint's inputs."""
-    inputs_by_name = {item["name"]: item for item in agent_inputs if item.get("name")}
-    properties: Dict[str, Any] = {}
-    required: List[str] = []
-
-    for ref in endpoint_inputs:
-        if isinstance(ref, str):
-            ref = {"input_ref": ref, "required": True}
-        input_ref = ref.get("input_ref") or ref.get("name")
-        if not input_ref:
-            continue
-        agent_input = inputs_by_name.get(input_ref)
-        if not agent_input:
-            properties[input_ref] = {"type": "string", "description": f"Agent input '{input_ref}'"}
-            if ref.get("required", True):
-                required.append(input_ref)
-            continue
-
-        raw_type = str(agent_input.get("type", "string")).lower()
-        prop: Dict[str, Any] = dict(_JSON_TYPE_MAP.get(raw_type, {"type": "string"}))
-
-        desc_parts: List[str] = []
-        if agent_input.get("description"):
-            desc_parts.append(str(agent_input["description"]))
-        if agent_input.get("ai_note"):
-            desc_parts.append(f"Note: {agent_input['ai_note']}")
-        mapping_id = agent_input.get("mapping_id")
-        if mapping_id:
-            hint = (mapping_hints or {}).get(str(mapping_id))
-            if hint:
-                desc_parts.append(hint)
-            else:
-                desc_parts.append(f"Resolve via mapping_id '{mapping_id}' (see project mappings).")
-        if desc_parts:
-            prop["description"] = " ".join(desc_parts)
-
-        if agent_input.get("default") is not None:
-            prop["default"] = agent_input["default"]
-        if agent_input.get("allowed_values"):
-            prop["enum"] = agent_input["allowed_values"]
-        if agent_input.get("min_value") is not None:
-            prop["minimum"] = agent_input["min_value"]
-        if agent_input.get("max_value") is not None:
-            prop["maximum"] = agent_input["max_value"]
-        if agent_input.get("min_length") is not None:
-            prop["minLength"] = agent_input["min_length"]
-        if agent_input.get("max_length") is not None:
-            prop["maxLength"] = agent_input["max_length"]
-        if agent_input.get("pattern"):
-            prop["pattern"] = agent_input["pattern"]
-
-        properties[input_ref] = prop
-        if ref.get("required", True):
-            required.append(input_ref)
-
-    schema: Dict[str, Any] = {"type": "object", "properties": properties}
-    if required:
-        schema["required"] = required
-    return schema
 
 
 def build_openai_tools(

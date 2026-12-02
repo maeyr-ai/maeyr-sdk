@@ -241,6 +241,7 @@ async def post_signed_usage_request(
                     account_id=account_id,
                     org_id=org_id,
                     project_id=project_id,
+                    nonce=uuid.uuid4().hex,
                 ),
             }
             if org_id:

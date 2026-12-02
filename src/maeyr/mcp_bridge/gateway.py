@@ -10,8 +10,8 @@ from urllib.parse import quote
 import httpx
 from pydantic import AnyUrl
 
+from maeyr import __version__
 from maeyr._constants import DEFAULT_BASE_URL, ENV_MCP_TOKEN
-from maeyr.client.base import __version__
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +116,7 @@ async def run_stdio_gateway_proxy(
                             ],
                         ],
                     ],
-                    server.call_tool,
+                    lambda: server.call_tool(validate_input=False),
                 )
                 list_resources_decorator = cast(
                     Callable[

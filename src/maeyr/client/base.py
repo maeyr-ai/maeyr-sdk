@@ -7,6 +7,7 @@ from typing import Any, AsyncIterator, Dict, Iterator, Literal, Optional, cast
 
 import httpx
 
+from maeyr import __version__ as __version__
 from maeyr._constants import (
     DEFAULT_BASE_URL,
     ENV_ACCESS_TOKEN,
@@ -34,8 +35,6 @@ from maeyr.client.sse import JsonSseDecoder
 from maeyr.client.transport import HttpTransport
 from maeyr.client.webhook import WebhookClient
 from maeyr.client.workflow import WorkflowClient
-
-__version__ = "0.2.8"
 
 AuthKind = Literal["access_token", "api_key"]
 

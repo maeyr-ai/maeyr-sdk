@@ -1,9 +1,9 @@
 """Pulse executor models."""
 
 from enum import Enum
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from maeyr.models.serverless import ServerlessExecutionMetadata
 
@@ -15,8 +15,10 @@ class AgentType(str, Enum):
 
 
 class A2AEnvelopeIn(BaseModel):
-    protocol_version: int = 1
-    run_id: str
+    model_config = ConfigDict(extra="forbid")
+
+    protocol_version: Literal[1] = 1
+    run_id: str = Field(min_length=1, max_length=128)
     parent_step_id: Optional[str] = None
     caller_agent: Optional[str] = None
     callee_agent: Optional[str] = None
@@ -45,6 +47,15 @@ class EndpointExecutionRequest(BaseModel):
         return self
 
 
+class EndpointExecutionMetadata(ServerlessExecutionMetadata):
+    """Worker details and policy outcomes returned by any hosting type."""
+
+    model_config = ConfigDict(extra="allow", strict=True)
+    input_warnings: list[str] = Field(default_factory=list)
+    cached: bool | None = None
+    fallback_behavior: str | None = None
+
+
 class EndpointExecutionResponse(BaseModel):
     status: str
     execution_id: str
@@ -52,10 +63,11 @@ class EndpointExecutionResponse(BaseModel):
     response: Optional[Any] = None
     error: Optional[str] = None
     duration_ms: Optional[int] = None
-    runtime_metadata: Optional[ServerlessExecutionMetadata] = None
+    runtime_metadata: Optional[EndpointExecutionMetadata] = None
 
 
 class AgentInvokeRequest(BaseModel):
+    envelope: Optional[A2AEnvelopeIn] = None
     agent_id: str
     agent_type: AgentType
     endpoint: str
@@ -78,5 +90,8 @@ class AgentInvokeRequest(BaseModel):
 
 class AgentInvokeResponse(BaseModel):
     status: str
-    invocation_id: str
+    invocation_id: str = Field(validation_alias=AliasChoices("invoke_id", "invocation_id"))
     endpoint: str
+    message: Optional[str] = None
+    error: Optional[str] = None
+    runtime_metadata: Optional[EndpointExecutionMetadata] = None

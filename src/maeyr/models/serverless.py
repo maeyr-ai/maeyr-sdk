@@ -51,14 +51,26 @@ class ServerlessAssignmentResponse(BaseModel):
 
 
 class ServerlessExecutionUsage(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    # The control service also includes its verified metering receipt with these metrics.
+    model_config = ConfigDict(extra="allow", strict=True)
     occupied_micros: int = Field(ge=0)
     cpu_usage_micros: int | None = Field(default=None, ge=0)
     memory_peak_bytes: int | None = Field(default=None, ge=0)
+
+
+class ServerlessExecutionLogs(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    account_id: Identifier
+    org_id: Identifier
+    project_id: Identifier
+    execution_id: Identifier
+    attempt: int = Field(ge=1)
+    text: str
+    truncated: bool
 
 
 class ServerlessExecutionMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     placement: ServerlessPlacement | None = None
     usage: ServerlessExecutionUsage | None = None
-    logs: str | None = None
+    logs: ServerlessExecutionLogs | str | None = None

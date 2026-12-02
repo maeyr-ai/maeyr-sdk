@@ -23,6 +23,96 @@ def test_secure_execution_still_requires_selected_queue():
         EndpointExecutionRequest(agent_id="AI-1", agent_type="secure", endpoint="demo.main.run")
 
 
+@pytest.mark.parametrize("structured_logs", [True, False])
+def test_public_response_accepts_scoped_logs_and_full_receipt_with_notices(structured_logs):
+    from maeyr.models.executor import EndpointExecutionResponse
+
+    scope = {
+        "account_id": "AC-1",
+        "org_id": "OI-1",
+        "project_id": "PI-1",
+        "execution_id": "EI-1",
+        "attempt": 1,
+    }
+    receipt = {
+        **scope,
+        "schema": "maeyr-runtime-usage-v1",
+        "receipt_id": "c" * 64,
+        "boot_id": "boot",
+        "broker_id": "SW-1",
+        "sandbox_id": "maeyr-" + "a" * 48,
+        "started_at": "2026-12-02T00:00:00Z",
+        "finished_at": "2026-12-02T00:00:01Z",
+        "outcome": "succeeded",
+        "termination_confirmed": True,
+        "occupied_micros": 1000000,
+        "cpu_millis": 1000,
+        "memory_bytes": 134217728,
+    }
+    scoped_logs = {**scope, "text": "worker output", "truncated": True}
+    metadata = {
+        "input_warnings": ["input 'flag': expected boolean"],
+        "logs": scoped_logs if structured_logs else "legacy log",
+        "usage": receipt,
+    }
+    result = EndpointExecutionResponse.model_validate(
+        {
+            "status": "success",
+            "execution_id": "EI-1",
+            "endpoint": "clock.main.run",
+            "response": 0,
+            "runtime_metadata": metadata,
+        }
+    )
+    assert result.response == 0
+    assert result.runtime_metadata.model_dump(exclude_unset=True) == metadata
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hosting", ["cloud", "secure", "serverless"])
+async def test_pulse_client_retains_success_policy_metadata(hosting):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from maeyr.client.pulse import PulseClient
+
+    metadata = {
+        "input_warnings": ["input 'flag': expected boolean"],
+        "cached": False,
+        "fallback_behavior": "default_value",
+        "future_observation": {"sequence": 3},
+    }
+    response = {
+        "status": "success",
+        "execution_id": "EX-1",
+        "endpoint": "clock.main.run",
+        "response": False,
+        "runtime_metadata": metadata,
+    }
+    client = PulseClient(
+        SimpleNamespace(
+            _arequest=AsyncMock(return_value=response), _request=Mock(return_value=response)
+        )
+    )
+    request = EndpointExecutionRequest(
+        agent_id="AI-1",
+        agent_type=hosting,
+        endpoint="clock.main.run",
+        task_queue="secure-worker" if hosting == "secure" else None,
+    )
+    for result in (await client.execute(request), client.execute_sync(request)):
+        assert result.response is False
+        assert result.runtime_metadata.model_dump(exclude_unset=True) == metadata
+    client._client._arequest.return_value = {
+        "status": "scheduled",
+        "invoke_id": "EX-2",
+        "endpoint": request.endpoint,
+        "runtime_metadata": metadata,
+    }
+    scheduled = await client.invoke(AgentInvokeRequest.model_validate(request.model_dump()))
+    assert scheduled.runtime_metadata.model_dump(exclude_unset=True) == metadata
+
+
 @pytest.mark.parametrize("request_type", [EndpointExecutionRequest, AgentInvokeRequest])
 @pytest.mark.parametrize(
     "override", [{"task_queue": "customer-queue"}, {"timeout": 901}, {"timeout": 0}]

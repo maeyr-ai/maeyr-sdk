@@ -5,9 +5,9 @@ from __future__ import annotations
 import re
 import uuid
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 _AUTH_IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -82,6 +82,15 @@ class AgentInput(BaseModel):
     min_length: Optional[int] = None
     max_length: Optional[int] = None
     pattern: Optional[str] = None
+    depends_on: Optional[str] = None
+    source: str = "llm"
+    value: Optional[Any] = None
+    bind: Optional[str] = None
+    placeholder: Optional[str] = None
+    help_text: Optional[str] = None
+    multiline: bool = False
+    ai_note: Optional[str] = None
+    mapping_id: Optional[str] = None
 
 
 class AgentOutput(BaseModel):
@@ -108,12 +117,48 @@ class AgentOutput(BaseModel):
 class EndpointInputRef(BaseModel):
     input_ref: str
     required: bool = True
+    source: Optional[str] = None
+    bind: Optional[str] = None
 
 
 class ExecutionConfig(BaseModel):
     requires_approval: bool = False
     retry_count: int = Field(default=3, ge=0, le=10)
     timeout_seconds: int = Field(default=30, ge=1, le=36000)
+
+
+    retry_delay_seconds: int = Field(default=1, ge=0, le=60)
+    retry_backoff_multiplier: float = Field(default=2.0, ge=1.0, le=5.0)
+    rate_limit_per_minute: Optional[int] = Field(default=None, ge=1, le=1000)
+    max_concurrent: Optional[int] = Field(default=None, ge=1, le=100)
+    cool_down_seconds: int = Field(default=0, ge=0, le=3600)
+    fallback_behavior: Literal["error", "skip", "default_value"] = "error"
+    fallback_value: Any = None
+    confidence_threshold: float = Field(default=0.0, ge=0, le=1)
+    input_validation_mode: Literal["strict", "lenient", "auto_fix"] = "strict"
+    logging_level: Literal["minimal", "standard", "verbose"] = "standard"
+
+
+class EndpointExecutionOverrides(ExecutionConfig):
+    @model_validator(mode="before")
+    @classmethod
+    def accept_execution_config(cls, value):
+        if isinstance(value, ExecutionConfig) and not isinstance(value, cls):
+            return value.model_dump(exclude_unset=True)
+        return value
+
+    @model_serializer(mode="wrap")
+    def serialize_overrides(self, handler, info):
+        serialized = handler(self)
+        # Null is a deliberate override for a nullable inherited limit.
+        # Preserve it in sparse requests while respecting explicit projections.
+        return {
+            name: serialized.get(name)
+            for name in self.model_fields_set
+            if (info.include is None or name in info.include)
+            and (info.exclude is None or name not in info.exclude)
+        }
+
 
 
 class AgentEndpoint(BaseModel):
@@ -124,7 +169,13 @@ class AgentEndpoint(BaseModel):
     status: EndpointStatus = EndpointStatus.ENABLED
     inputs: List[EndpointInputRef] = Field(default_factory=list)
     outputs: List[str] = Field(default_factory=list)
-    execution_config: Optional[ExecutionConfig] = None
+    execution_config: Optional[EndpointExecutionOverrides] = None
+    timeout: Optional[int] = None
+    rate_limit: Optional[int] = None
+    retry_policy: Optional[Dict[str, Any]] = None
+    cache_ttl: Optional[int] = Field(default=None, ge=0)
+    subject_binding: Literal["none", "auto", "strict"] = "auto"
+    access_level: Literal["user", "admin"] = "user"
     annotations: Optional[Dict[str, Any]] = Field(
         None,
         description=(
@@ -154,6 +205,8 @@ class BaseAgentData(BaseModel):
     requirements: List[str] = Field(default_factory=list)
     inputs: List[AgentInput] = Field(default_factory=list)
     outputs: List[AgentOutput] = Field(default_factory=list)
+    ai_guidelines: Optional[str] = None
+    execution_config: Optional[ExecutionConfig] = None
     agent_endpoints: List[AgentEndpoint] = Field(default_factory=list)
 
 
@@ -199,6 +252,8 @@ class AgentCreationRequest(BaseModel):
     requirements: List[str] = Field(default_factory=list)
     inputs: List[AgentInput] = Field(default_factory=list)
     outputs: List[AgentOutput] = Field(default_factory=list)
+    ai_guidelines: Optional[str] = None
+    execution_config: Optional[ExecutionConfig] = None
     agent_endpoints: List[AgentEndpoint] = Field(default_factory=list)
 
 
@@ -210,6 +265,8 @@ class AgentUpdateRequest(BaseModel):
     files: Optional[List[AgentFile]] = None
     inputs: Optional[List[AgentInput]] = None
     outputs: Optional[List[AgentOutput]] = None
+    ai_guidelines: Optional[str] = None
+    execution_config: Optional[ExecutionConfig] = None
     agent_endpoints: Optional[List[AgentEndpoint]] = None
 
 

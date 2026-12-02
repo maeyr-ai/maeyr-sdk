@@ -1,9 +1,11 @@
+from contextvars import ContextVar
+from copy import deepcopy
 from typing import Any, Dict, Optional, TypedDict
 
 A2A_PAYLOAD_KEY = "__maeyr_a2a__"
 
 _A2A_PAYLOAD_KEY = A2A_PAYLOAD_KEY
-_A2A_ENVELOPE: Dict[str, Any] = {}
+_A2A_ENVELOPE: ContextVar[Optional[Dict[str, Any]]] = ContextVar("maeyr_a2a", default=None)
 
 
 class A2AContext(TypedDict, total=False):
@@ -32,17 +34,16 @@ def attach_envelope(
 
 def _set_envelope(envelope: Optional[Dict[str, Any]]) -> None:
     """Internal: importer-side hook to install the per-call envelope."""
-    global _A2A_ENVELOPE
-    _A2A_ENVELOPE = dict(envelope or {})
+    _A2A_ENVELOPE.set(deepcopy(envelope))
 
 
 def _strip_envelope(inputs: Dict[str, Any]) -> Dict[str, Any]:
     """Internal: importer-side hook to pop the envelope key from inputs."""
     if not isinstance(inputs, dict):
+        _set_envelope(None)
         return inputs
     envelope = inputs.pop(_A2A_PAYLOAD_KEY, None)
-    if envelope is not None:
-        _set_envelope(envelope)
+    _set_envelope(envelope)
     return inputs
 
 
@@ -54,4 +55,4 @@ def context() -> Dict[str, Any]:
         run_id = ctx.get("run_id")
         parent = ctx.get("parent_step_id")
     """
-    return dict(_A2A_ENVELOPE)
+    return deepcopy(_A2A_ENVELOPE.get() or {})

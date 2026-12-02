@@ -143,20 +143,17 @@ def resolve_execution_config(
         if endpoint_legacy.get("cache_ttl") is not None:
             config.cache_ttl = endpoint_legacy["cache_ttl"]
         # Handle legacy retry_policy dict
-        if endpoint_legacy.get("retry_policy"):
-            retry_policy = endpoint_legacy["retry_policy"]
-            if "count" in retry_policy or "retry_count" in retry_policy:
-                config.retry_count = retry_policy.get("count") or retry_policy.get(
-                    "retry_count", config.retry_count
-                )
-            if "delay" in retry_policy or "retry_delay_seconds" in retry_policy:
-                config.retry_delay_seconds = retry_policy.get("delay") or retry_policy.get(
-                    "retry_delay_seconds", config.retry_delay_seconds
-                )
-            if "backoff" in retry_policy or "retry_backoff_multiplier" in retry_policy:
-                config.retry_backoff_multiplier = retry_policy.get("backoff") or retry_policy.get(
-                    "retry_backoff_multiplier", config.retry_backoff_multiplier
-                )
+        retry_policy = endpoint_legacy.get("retry_policy") or {}
+        for alias, field in (
+            ("count", "retry_count"),
+            ("delay", "retry_delay_seconds"),
+            ("backoff", "retry_backoff_multiplier"),
+        ):
+            value = retry_policy.get(alias)
+            if value is None:
+                value = retry_policy.get(field)
+            if value is not None:
+                setattr(config, field, value)
 
     # Apply endpoint-level config (highest precedence)
     if endpoint_config:
@@ -168,63 +165,21 @@ def resolve_execution_config(
 def _apply_config(config: ResolvedExecutionConfig, source: Dict[str, Any]) -> None:
     """Apply source config values to resolved config (mutates config)"""
 
-    # Approval control
-    if "requires_approval" in source and source["requires_approval"] is not None:
-        config.requires_approval = source["requires_approval"]
-
-    # Retry configuration
-    if "retry_count" in source and source["retry_count"] is not None:
-        config.retry_count = source["retry_count"]
-    if "retry_delay_seconds" in source and source["retry_delay_seconds"] is not None:
-        config.retry_delay_seconds = source["retry_delay_seconds"]
-    if "retry_backoff_multiplier" in source and source["retry_backoff_multiplier"] is not None:
-        config.retry_backoff_multiplier = source["retry_backoff_multiplier"]
-
-    # Timeout configuration
-    if "timeout_seconds" in source and source["timeout_seconds"] is not None:
-        config.timeout_seconds = source["timeout_seconds"]
-
-    # Rate limiting
-    if "rate_limit_per_minute" in source:
-        config.rate_limit_per_minute = source["rate_limit_per_minute"]
-
-    # Concurrency control
-    if "max_concurrent" in source:
-        config.max_concurrent = source["max_concurrent"]
-    if "cool_down_seconds" in source and source["cool_down_seconds"] is not None:
-        config.cool_down_seconds = source["cool_down_seconds"]
-
-    # Error handling
-    if "fallback_behavior" in source and source["fallback_behavior"] is not None:
-        fb = source["fallback_behavior"]
-        if isinstance(fb, str):
-            config.fallback_behavior = FallbackBehavior(fb)
-        else:
-            config.fallback_behavior = fb
-    if "fallback_value" in source:
-        config.fallback_value = source["fallback_value"]
-
-    # AI-assisted execution
-    if "confidence_threshold" in source and source["confidence_threshold"] is not None:
-        config.confidence_threshold = source["confidence_threshold"]
-
-    # Validation and logging
-    if "input_validation_mode" in source and source["input_validation_mode"] is not None:
-        ivm = source["input_validation_mode"]
-        if isinstance(ivm, str):
-            config.input_validation_mode = InputValidationMode(ivm)
-        else:
-            config.input_validation_mode = ivm
-    if "logging_level" in source and source["logging_level"] is not None:
-        ll = source["logging_level"]
-        if isinstance(ll, str):
-            config.logging_level = LoggingLevel(ll)
-        else:
-            config.logging_level = ll
-
-    # Cache TTL
-    if "cache_ttl" in source:
-        config.cache_ttl = source["cache_ttl"]
+    nullable = {"rate_limit_per_minute", "max_concurrent", "fallback_value", "cache_ttl"}
+    enum_fields = {
+        "fallback_behavior": FallbackBehavior,
+        "input_validation_mode": InputValidationMode,
+        "logging_level": LoggingLevel,
+    }
+    for field in config.__dataclass_fields__:
+        if field not in source:
+            continue
+        value = source[field]
+        if value is None and field not in nullable:
+            continue
+        if field in enum_fields:
+            value = enum_fields[field](value)
+        setattr(config, field, value)
 
 
 def get_endpoint_execution_config(
@@ -261,7 +216,7 @@ def get_endpoint_execution_config(
 
 def should_require_approval(
     execution_config: ResolvedExecutionConfig,
-    ai_confidence: float = 1.0,
+    ai_confidence: Optional[float] = None,
     annotations: Optional[Dict[str, Any]] = None,
 ) -> bool:
     """
@@ -275,25 +230,16 @@ def should_require_approval(
     Returns:
         True if approval is required, False otherwise
     """
-    # If requires_approval is explicitly set to True
-    if execution_config.requires_approval:
-        # But check confidence threshold - if AI is confident enough, auto-approve
-        if (
-            execution_config.confidence_threshold > 0
-            and ai_confidence >= execution_config.confidence_threshold
-        ):
-            return False
-        return True
-
-    # Check MCP annotations for destructive operations
-    if annotations:
-        if annotations.get("destructive", False):
-            # Destructive operations should require approval unless confidence is high enough
-            if (
-                execution_config.confidence_threshold > 0
-                and ai_confidence >= execution_config.confidence_threshold
-            ):
-                return False
-            return True
-
-    return False
+    annotations = annotations or {}
+    gated = (
+        execution_config.requires_approval
+        or annotations.get("destructive") is True
+        or annotations.get("destructiveHint") is True
+    )
+    if not gated:
+        return False
+    return not (
+        execution_config.confidence_threshold > 0
+        and ai_confidence is not None
+        and execution_config.confidence_threshold <= ai_confidence <= 1.0
+    )

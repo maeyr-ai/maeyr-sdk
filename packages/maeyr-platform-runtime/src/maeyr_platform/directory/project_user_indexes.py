@@ -22,6 +22,7 @@ VERSION = 2
 SCHEMA_COLLECTION = "project_user_schemas"
 USERS_COLLECTION = "project_users"
 IDENTITY_INDEX = "project_users_scope_identity_v2"
+EXISTING_IDENTITY_INDEX = "account_id_1_org_id_1_project_id_1_customer_user_id_1"
 SCHEMA_INDEX = "project_user_schemas_unique"
 SCOPE_KEYS = [("account_id", 1), ("org_id", 1), ("project_id", 1)]
 METADATA_TIMEOUT_MS = 5000
@@ -180,6 +181,16 @@ def profile_index_manifest(schemas: list[dict[str, Any]]) -> list[ProfileIndex]:
     )
 
 
+def _index_matches_contract(index: ProfileIndex, observed: dict[str, dict[str, Any]]) -> bool:
+    found = observed.get(index.name)
+    if found is None and index.name == IDENTITY_INDEX:
+        # Mongo refuses identical key/options under a second name. This exact
+        # existing native constraint already supplies the complete identity
+        # authority; replacing its name would require needless index DDL.
+        found = observed.get(EXISTING_IDENTITY_INDEX)
+    return index.matches(found)
+
+
 def _exact_old_index(name: str, spec: dict[str, Any]) -> bool:
     """An explicit allowlist of formerly published specifications, not names alone."""
     if "buildUUID" in spec or "expireAfterSeconds" in spec or spec.get("hidden", False):
@@ -203,7 +214,7 @@ def _exact_old_index(name: str, spec: dict[str, Any]) -> bool:
             and spec.get("key") == SCOPE_KEYS + [(f"profile.{field}", 1)]
         )
     definitions = {
-        "account_id_1_org_id_1_project_id_1_customer_user_id_1": (
+        EXISTING_IDENTITY_INDEX: (
             SCOPE_KEYS + [("customer_user_id", 1)],
             True,
             False,
@@ -248,12 +259,18 @@ def _obsolete_profile_indexes(indexes: dict[str, dict[str, Any]]) -> dict[str, d
     return {
         name: spec
         for name, spec in indexes.items()
-        if (
+        if not (
+            name == EXISTING_IDENTITY_INDEX
+            and ProfileIndex(
+                IDENTITY_INDEX, SCOPE_KEYS + [("customer_user_id", 1)], unique=True
+            ).matches(spec)
+        )
+        and (
             (name.startswith("unique_profile_") and not _canonical_unique_name(name, spec))
             or name.startswith("conn_profile_")
             or name
             in {
-                "account_id_1_org_id_1_project_id_1_customer_user_id_1",
+                EXISTING_IDENTITY_INDEX,
                 "project_users_unique",
                 "project_users_email_idx",
                 "project_users_phone_idx",
@@ -275,7 +292,8 @@ def assess_profile_index_contract(
     for index in manifest:
         found = observed.get(index.name)
         if found is None:
-            missing.append(index)
+            if not _index_matches_contract(index, observed):
+                missing.append(index)
         elif not index.matches(found):
             if "buildUUID" in found:
                 raise ProjectUserIndexesUnavailable()
@@ -340,7 +358,7 @@ async def prepare_project_user_indexes(
                     index.keys, **index.options(), maxTimeMS=60_000 if allow_populated else 5000
                 )
             observed = await mongodb_index_information(collection, max_time_ms=METADATA_TIMEOUT_MS)
-            if not all(index.matches(observed.get(index.name)) for index in manifest):
+            if not all(_index_matches_contract(index, observed) for index in manifest):
                 raise ProjectUserIndexesUnavailable()
         if retire_obsolete:
             # Always build the replacements first. Even an interrupted migration
@@ -371,9 +389,9 @@ async def prepare_project_user_indexes(
                     await before_mutation()
                 await collection.drop_index(name, maxTimeMS=5000)
             final = await mongodb_index_information(collection, max_time_ms=METADATA_TIMEOUT_MS)
-            if not all(
-                index.matches(final.get(index.name)) for index in manifest
-            ) or _obsolete_profile_indexes(final):
+            if not all(_index_matches_contract(index, final) for index in manifest) or (
+                _obsolete_profile_indexes(final)
+            ):
                 raise ProjectUserIndexesUnavailable()
     except (ProjectUserIndexPreparationRequired, ProjectUserIndexesUnavailable):
         raise

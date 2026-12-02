@@ -5,6 +5,8 @@ This file is injected by the platform; do not edit or remove it.
 """
 
 import os
+from contextvars import ContextVar
+from copy import deepcopy
 from typing import Callable, List, Dict, Optional
 
 
@@ -153,27 +155,26 @@ class MaeyrAuth:
 # A2A envelope helpers (Feature #6).
 # When the platform calls an agent endpoint, an optional envelope is forwarded
 # via a reserved key in the inputs dict. The worker importer pops this key and
-# stores it in the module-level ``_A2A_ENVELOPE`` so user code can read it via
+# stores it in the current invocation context so user code can read it via
 # ``maeyr.context()``. If no envelope was attached (legacy callers), the
 # context is an empty dict.
 
 _A2A_PAYLOAD_KEY = "__maeyr_a2a__"
-_A2A_ENVELOPE: Dict = {}
+_A2A_ENVELOPE = ContextVar("maeyr_a2a", default=None)
 
 
 def _set_envelope(envelope: Optional[Dict]) -> None:
     """Internal: importer-side hook to install the per-call envelope."""
-    global _A2A_ENVELOPE
-    _A2A_ENVELOPE = dict(envelope or {})
+    _A2A_ENVELOPE.set(deepcopy(envelope))
 
 
 def _strip_envelope(inputs: Dict) -> Dict:
     """Internal: importer-side hook to pop the envelope key from inputs."""
     if not isinstance(inputs, dict):
+        _set_envelope(None)
         return inputs
     envelope = inputs.pop(_A2A_PAYLOAD_KEY, None)
-    if envelope is not None:
-        _set_envelope(envelope)
+    _set_envelope(envelope)
     return inputs
 
 
@@ -185,4 +186,4 @@ def context() -> Dict:
         run_id = ctx.get("run_id")
         parent = ctx.get("parent_step_id")
     """
-    return dict(_A2A_ENVELOPE)
+    return deepcopy(_A2A_ENVELOPE.get() or {})

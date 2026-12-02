@@ -82,11 +82,7 @@ class SignedClient:
                         if response.status_code in {401, 403, 404, 409, 422, 429, 503, 504}
                         else 502
                     )
-                    raise ServiceError(
-                        "upstream_rejected",
-                        "The execution dependency rejected this request",
-                        status,
-                    )
+                    raise self.response_error(method, path, status, raw)
                 result = json.loads(raw)
                 if not isinstance(result, dict):
                     raise ValueError("Invalid response")
@@ -95,6 +91,9 @@ class SignedClient:
             raise ServiceError(
                 "transport_unavailable", "The execution dependency is temporarily unavailable"
             ) from None
+
+    def response_error(self, method: str, path: str, status: int, body: bytearray) -> ServiceError:
+        return ServiceError("upstream_rejected", "The execution dependency rejected this request", status)
 
     async def close(self) -> None:
         await self.client.aclose()

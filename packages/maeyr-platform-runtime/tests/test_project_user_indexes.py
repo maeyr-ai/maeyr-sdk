@@ -1,13 +1,17 @@
 """Profile policy tests; native execution coverage lives with the owning service."""
 
+import os
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 import pytest
 
 from maeyr_platform.directory import project_user_indexes as module
 from maeyr_platform.directory.project_user_indexes import (
+    EXISTING_IDENTITY_INDEX,
     IDENTITY_INDEX,
     SCOPE_KEYS,
     ProjectUserIndexesUnavailable,
@@ -181,3 +185,215 @@ def test_unknown_old_specification_is_never_a_retirement_permission():
     with pytest.raises(ProjectUserIndexPreparationRequired):
         assess_profile_index_contract(indexes, [SCHEMA])
     assert indexes == before
+
+
+async def test_exact_existing_identity_is_ready_without_ddl(monkeypatch):
+    indexes = metadata()
+    indexes[EXISTING_IDENTITY_INDEX] = indexes.pop(IDENTITY_INDEX)
+    monkeypatch.setattr(module, "mongodb_index_information", AsyncMock(return_value=indexes))
+    collection = SimpleNamespace(create_index=AsyncMock(), drop_index=AsyncMock())
+    await prepare_project_user_indexes(collection, [SCHEMA], check_only=True)
+    await prepare_project_user_indexes(collection, [SCHEMA], retire_obsolete=True)
+    collection.create_index.assert_not_awaited()
+    collection.drop_index.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "alteration",
+    [
+        {"unique": False},
+        {"sparse": True},
+        {"hidden": True},
+        {"expireAfterSeconds": 1},
+        {"buildUUID": "unfinished"},
+        {"partialFilterExpression": {"customer_user_id": {"$exists": True}}},
+        {"collation": {"locale": "en"}},
+        {"key": [("org_id", 1), ("project_id", 1), ("customer_user_id", 1)]},
+    ],
+)
+async def test_existing_identity_drift_is_refused_without_ddl(monkeypatch, alteration):
+    indexes = metadata()
+    indexes[EXISTING_IDENTITY_INDEX] = indexes.pop(IDENTITY_INDEX)
+    indexes[EXISTING_IDENTITY_INDEX].update(alteration)
+    monkeypatch.setattr(module, "mongodb_index_information", AsyncMock(return_value=indexes))
+    collection = SimpleNamespace(create_index=AsyncMock(), drop_index=AsyncMock())
+    with pytest.raises((ProjectUserIndexPreparationRequired, ProjectUserIndexesUnavailable)):
+        await prepare_project_user_indexes(
+            collection, [SCHEMA], allow_populated=True, retire_obsolete=True
+        )
+    collection.create_index.assert_not_awaited()
+    collection.drop_index.assert_not_awaited()
+
+
+async def test_existing_identity_never_masks_conflicting_canonical_identity(monkeypatch):
+    indexes = metadata()
+    indexes[EXISTING_IDENTITY_INDEX] = deepcopy(indexes[IDENTITY_INDEX])
+    indexes[IDENTITY_INDEX]["unique"] = False
+    monkeypatch.setattr(module, "mongodb_index_information", AsyncMock(return_value=indexes))
+    collection = SimpleNamespace(create_index=AsyncMock(), drop_index=AsyncMock())
+    with pytest.raises(ProjectUserIndexPreparationRequired):
+        await prepare_project_user_indexes(
+            collection, [SCHEMA], allow_populated=True, retire_obsolete=True
+        )
+    collection.create_index.assert_not_awaited()
+    collection.drop_index.assert_not_awaited()
+
+
+def test_unrecognized_identity_name_never_supplies_contract_authority():
+    indexes = metadata()
+    indexes["custom_identity_name"] = indexes.pop(IDENTITY_INDEX)
+    missing, _ = assess_profile_index_contract(indexes, [SCHEMA])
+    assert [index.name for index in missing] == [IDENTITY_INDEX]
+
+
+@pytest.fixture
+async def native_project_users():
+    uri = os.environ.get("PLATFORM_PROFILE_TEST_MONGO_URI")
+    if not uri:
+        pytest.skip("Explicit disposable loopback MongoDB replica required")
+    parsed = urlsplit(uri)
+    assert parsed.scheme == "mongodb" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+    assert parsed.username is None and parsed.password is None and parsed.path in {"", "/"}
+    assert parse_qs(parsed.query) == {
+        "replicaSet": ["rs-storage-tests"],
+        "directConnection": ["true"],
+    }
+    motor = pytest.importorskip("motor.motor_asyncio")
+    client = motor.AsyncIOMotorClient(uri, serverSelectionTimeoutMS=5000)
+    hello = await client.admin.command("hello")
+    assert hello.get("setName") == "rs-storage-tests" and hello.get("isWritablePrimary")
+    database = client["platform_profile_indexes_" + uuid4().hex]
+    try:
+        yield database["project_users"]
+    finally:
+        await client.drop_database(database.name)
+        client.close()
+
+
+async def test_native_equivalent_identity_refuses_new_name_but_preparation_reuses_it(
+    native_project_users,
+):
+    from pymongo.errors import DuplicateKeyError, OperationFailure
+
+    collection = native_project_users
+    scope = {"account_id": "account", "org_id": "org", "project_id": "project"}
+    identity = SCOPE_KEYS + [("customer_user_id", 1)]
+    await collection.create_index(identity, name=EXISTING_IDENTITY_INDEX, unique=True)
+    await collection.insert_one({**scope, "customer_user_id": "existing", "profile": {}})
+    before = await collection.find({}).to_list(None)
+    with pytest.raises(OperationFailure) as raised:
+        await collection.create_index(identity, name=IDENTITY_INDEX, unique=True)
+    assert raised.value.code == 85
+
+    # The native release completes every other index without renaming the
+    # complete identity constraint or changing existing customer documents.
+    await prepare_project_user_indexes(
+        collection, [SCHEMA], allow_populated=True, retire_obsolete=True
+    )
+    await prepare_project_user_indexes(collection, [SCHEMA], check_only=True)
+    observed = await module.mongodb_index_information(collection)
+    assert EXISTING_IDENTITY_INDEX in observed and IDENTITY_INDEX not in observed
+    assert await collection.find({}).to_list(None) == before
+    with pytest.raises(DuplicateKeyError):
+        await collection.insert_one({**scope, "customer_user_id": "existing", "profile": {}})
+
+
+async def test_native_interrupted_preparation_keeps_identity_then_retires_other_old_indexes(
+    native_project_users,
+):
+    from pymongo.errors import DuplicateKeyError
+
+    collection = native_project_users
+    scope = {"account_id": "account", "org_id": "org", "project_id": "project"}
+    await collection.create_index(
+        SCOPE_KEYS + [("customer_user_id", 1)], name=EXISTING_IDENTITY_INDEX, unique=True
+    )
+    await collection.create_index(
+        [("org_id", 1), ("project_id", 1), ("customer_user_id", 1)],
+        name="project_users_unique",
+        unique=True,
+    )
+    await collection.create_index(
+        SCOPE_KEYS + [("profile.staff", 1)], name="unique_profile_staff", unique=True, sparse=True
+    )
+    await collection.insert_one(
+        {**scope, "customer_user_id": "existing", "profile": {"staff": "value"}}
+    )
+    mutations = 0
+
+    async def interrupt() -> None:
+        nonlocal mutations
+        mutations += 1
+        if mutations == 2:
+            raise ProjectUserIndexesUnavailable()
+
+    with pytest.raises(ProjectUserIndexesUnavailable):
+        await prepare_project_user_indexes(
+            collection,
+            [SCHEMA],
+            allow_populated=True,
+            retire_obsolete=True,
+            before_mutation=interrupt,
+        )
+    observed = await module.mongodb_index_information(collection)
+    assert EXISTING_IDENTITY_INDEX in observed and "project_users_unique" in observed
+    assert "unique_profile_staff" in observed
+    with pytest.raises(DuplicateKeyError):
+        await collection.insert_one({**scope, "customer_user_id": "existing", "profile": {}})
+
+    await prepare_project_user_indexes(
+        collection, [SCHEMA], allow_populated=True, retire_obsolete=True
+    )
+    await prepare_project_user_indexes(collection, [SCHEMA], check_only=True)
+    observed = await module.mongodb_index_information(collection)
+    assert EXISTING_IDENTITY_INDEX in observed and IDENTITY_INDEX not in observed
+    assert "project_users_unique" not in observed and "unique_profile_staff" not in observed
+    assert "unique_profile_staff_v2" in observed
+
+
+async def test_native_canonical_identity_remains_ready(native_project_users):
+    collection = native_project_users
+    await prepare_project_user_indexes(collection, [SCHEMA])
+    await prepare_project_user_indexes(collection, [SCHEMA], check_only=True)
+    observed = await module.mongodb_index_information(collection)
+    assert IDENTITY_INDEX in observed and EXISTING_IDENTITY_INDEX not in observed
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"unique": False},
+        {"unique": True, "sparse": True},
+        {"unique": True, "hidden": True},
+        {"unique": True, "partialFilterExpression": {"customer_user_id": {"$exists": True}}},
+        {"unique": True, "collation": {"locale": "en"}},
+    ],
+)
+async def test_native_existing_identity_drift_is_refused_without_mutation(
+    native_project_users, options
+):
+    collection = native_project_users
+    await collection.create_index(
+        SCOPE_KEYS + [("customer_user_id", 1)], name=EXISTING_IDENTITY_INDEX, **options
+    )
+    before = await module.mongodb_index_information(collection)
+    with pytest.raises(ProjectUserIndexPreparationRequired):
+        await prepare_project_user_indexes(
+            collection, [SCHEMA], allow_populated=True, retire_obsolete=True
+        )
+    assert await module.mongodb_index_information(collection) == before
+
+
+async def test_native_existing_identity_never_masks_conflicting_canonical_identity(
+    native_project_users,
+):
+    collection = native_project_users
+    keys = SCOPE_KEYS + [("customer_user_id", 1)]
+    await collection.create_index(keys, name=EXISTING_IDENTITY_INDEX, unique=True)
+    await collection.create_index(keys, name=IDENTITY_INDEX, unique=False)
+    before = await module.mongodb_index_information(collection)
+    with pytest.raises(ProjectUserIndexPreparationRequired):
+        await prepare_project_user_indexes(
+            collection, [SCHEMA], allow_populated=True, retire_obsolete=True
+        )
+    assert await module.mongodb_index_information(collection) == before

@@ -240,8 +240,8 @@ async def resilient_mongo_database(
     for attempt in range(3):
         try:
             await mongo_client.initialize()
-            yield mongo_client.get_database(database_name)
-            return
+            database = mongo_client.get_database(database_name)
+            break
         except recoverable_errors as exc:
             await mongo_client.reset()
             if attempt < 2:
@@ -261,6 +261,18 @@ async def resilient_mongo_database(
                 await mongo_client.reset()
             logger.error("Unexpected MongoDB error", exc_info=True)
             raise
+
+    # Retrying after yield would replace the caller's operation error with
+    # contextlib's "generator didn't stop after athrow()" error.
+    try:
+        yield database
+    except recoverable_errors:
+        await mongo_client.reset()
+        raise
+    except Exception as exc:
+        if "after close" in str(exc).lower():
+            await mongo_client.reset()
+        raise
 
 
 def optimize_projection(
